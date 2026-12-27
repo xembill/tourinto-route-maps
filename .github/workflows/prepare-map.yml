@@ -1,0 +1,85 @@
+name: Prepare map
+run-name: Prepare ${{ inputs.map }}
+
+# Prepares one country's road map. TourInto starts it when a country's first agency opens and once a month after that,
+# and takes the package of the run it started. Nothing here reaches a server.
+on:
+  workflow_dispatch:
+    inputs:
+      map:
+        description: The map's name, such as greece
+        type: string
+        required: true
+      source:
+        description: Its path at Geofabrik, such as europe/greece/greece
+        type: string
+        required: true
+      request:
+        description: The number TourInto gave this preparation
+        type: string
+        default: by-hand
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-${{ inputs.map }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      # A release keeps the built program; GitHub's cache forgets it after a week without a run.
+      - name: Build OSRM once per version
+        run: |
+          tag="engine-$(sha256sum scripts/build-engine.sh | cut -c 1-16)"
+          if gh release view "${tag}" >/dev/null 2>&1; then exit 0; fi
+          bash scripts/build-engine.sh "$PWD/engine-build"
+          tar --zstd -C engine-build -cf engine.tar.zst .
+          gh release create "${tag}" engine.tar.zst --title "OSRM ($(cut -d = -f 2 engine-build/VERSIONS))" --notes 'Built by scripts/build-engine.sh.'
+
+  prepare:
+    needs: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE: ${{ inputs.source }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the built OSRM
+        run: |
+          gh release download "engine-$(sha256sum scripts/build-engine.sh | cut -c 1-16)" --pattern engine.tar.zst
+          mkdir engine-build
+          tar --zstd -xf engine.tar.zst -C engine-build
+      - name: Prepare the map
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zstd jq osmium-tool >/dev/null
+          # The map needs more disk and memory than the runner leaves free: toolchains this job never uses go first, and
+          # swap keeps a large country from being killed.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 8G /mnt/route-map.swap
+          sudo chmod 600 /mnt/route-map.swap
+          sudo mkswap /mnt/route-map.swap >/dev/null
+          sudo swapon /mnt/route-map.swap
+          free -m
+          df -h / /mnt
+          bash scripts/prepare-map.sh "$PWD/engine-build" "$SOURCE" "$PWD/route-map"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: route-map
+          path: route-map/
+          if-no-files-found: error
+          compression-level: 0
+          # The app takes it within minutes.
+          retention-days: 1
