@@ -28,8 +28,10 @@ package="${work}/package"
 mkdir -p "${package}/map" "${package}/bin" "${package}/lib"
 
 url="https://download.geofabrik.de/${source}-latest.osm.pbf"
-curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 3600 --output "${work}/map.osm.pbf" "${url}"
-curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 60 --output "${work}/map.md5" "${url}.md5"
+# Geofabrik now and then refuses a connection for a moment; the next tries come after a while.
+download() { curl --fail --silent --show-error --location --proto '=https' --retry 6 --retry-all-errors --retry-delay 30 --connect-timeout 20 --max-time "$1" --output "$2" "$3"; }
+download 3600 "${work}/map.osm.pbf" "${url}" || fail download_failed
+download 60 "${work}/map.md5" "${url}.md5" || fail download_failed
 [[ "$(md5sum "${work}/map.osm.pbf" | cut -d ' ' -f 1)" == "$(cut -d ' ' -f 1 "${work}/map.md5")" ]] || fail download_corrupt
 
 # The largest towns, by the population the map gives them; the question is asked between them.
